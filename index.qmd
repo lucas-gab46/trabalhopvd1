@@ -1,0 +1,313 @@
+---
+title: "Monitoramento e Falhas de Equipamentos Industriais"
+subtitle: "Grupo 13 — Análise de Inspeções (2023–2025)"
+format:
+  dashboard:
+    scrolling: true
+    theme: cosmo
+    include-in-header:
+      - text: |
+          <style>
+            figure h2 { font-size: 1rem !important; font-weight: 700; margin: 0 0 6px 0 !important; padding: 0 !important; border: 0 !important; }
+            figure h3 { font-size: 0.8rem !important; }
+          </style>
+---
+
+```{ojs}
+//| output: false
+// Dados, filtros derivados e paletas (sem saída visual)
+dados_brutos = FileAttachment("falha_equipamento.csv").csv({ typed: true })
+
+dados = dados_brutos.map(d => {
+  const mesStr = d.data_inspecao instanceof Date
+    ? d.data_inspecao.toISOString().slice(0, 7)
+    : String(d.data_inspecao).slice(0, 7);
+  return {
+    ...d,
+    ano_mes: mesStr,
+    status_falha: d.falhou_em_30_dias === 1 ? "Falhou (≤30d)" : "Normal"
+  };
+})
+
+meses_unicos = Array.from(new Set(dados.map(d => d.ano_mes))).sort()
+
+setores = ["Todos", ...Array.from(new Set(dados.map(d => d.setor_planta))).sort()]
+
+// IMPORTANTE: o Quarto reescreve o código das células e remove os parênteses de
+// "x = ({...})", o que quebra a célula. Por isso usamos Object.assign({}, {...}).
+coresStatus = Object.assign({}, {
+  domain: ["Normal", "Falhou (≤30d)"],
+  range: ["#2b5c8f", "#d95f02"],
+  legend: true
+})
+
+coresSetor = Object.assign({}, {
+  domain: ["moagem", "utilidades", "envase", "expedicao"],
+  range: ["#d95f02", "#2b5c8f", "#1b9e77", "#7570b3"],
+  legend: true
+})
+
+coresCriticidade = Object.assign({}, {
+  domain: ["baixa", "media", "alta", "critica"],
+  range: ["#66a61e", "#2b5c8f", "#e6ab02", "#d95f02"],
+  legend: true
+})
+```
+
+## {.sidebar}
+
+**Filtros Interativos**
+
+```{ojs}
+viewof filtro_setor = Inputs.select(setores, {
+  label: "Setor da Planta:"
+})
+
+viewof idx_mes_fim = Inputs.range([0, meses_unicos.length - 1], {
+  value: meses_unicos.length - 1,
+  step: 1,
+  label: "Período até (mês):"
+})
+```
+
+```{ojs}
+//| output: false
+mes_limite = meses_unicos[idx_mes_fim]
+
+dados_filtrados = dados.filter(d => {
+  const passaSetor = filtro_setor === "Todos" || d.setor_planta === filtro_setor;
+  const passaData = d.ano_mes <= mes_limite;
+  return passaSetor && passaData;
+})
+```
+
+```{ojs}
+html`<div><strong>Intervalo ativo:</strong> 2023-01 até ${mes_limite}</div>`
+```
+
+**Contexto Operacional**
+
+- **Base:** 50.000 inspeções (1.000 equipamentos).
+- **Marco:** Em **2024-07**, o setor de **moagem** iniciou manutenção preditiva.
+- **Sazonalidade:** Férias coletivas no fim de dezembro e início de janeiro.
+
+## Column
+
+### Row {height=130px}
+
+```{ojs}
+n_inspecoes = dados_filtrados.length
+n_falhas = dados_filtrados.filter(d => d.falhou_em_30_dias === 1).length
+taxa_falha_geral = n_inspecoes > 0 ? ((n_falhas / n_inspecoes) * 100).toFixed(2) : "0.00"
+custo_manut_medio = n_inspecoes > 0
+  ? d3.mean(dados_filtrados, d => d.custo_manutencao_12m).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  : "0,00"
+
+html`
+<div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; width: 100%;">
+  <div style="background: #f8f9fa; border-left: 5px solid #2b5c8f; padding: 12px 16px; border-radius: 6px;">
+    <div style="font-size: 0.85rem; color: #555;">Inspeções Analisadas</div>
+    <div style="font-size: 1.75rem; font-weight: 700;">${n_inspecoes.toLocaleString("pt-BR")}</div>
+  </div>
+  <div style="background: #f8f9fa; border-left: 5px solid #d95f02; padding: 12px 16px; border-radius: 6px;">
+    <div style="font-size: 0.85rem; color: #555;">Taxa de Falha (30 dias)</div>
+    <div style="font-size: 1.75rem; font-weight: 700; color: #d95f02;">${taxa_falha_geral}% <span style="font-size: 0.9rem; font-weight: 400; color: #666;">(${n_falhas.toLocaleString("pt-BR")} falhas)</span></div>
+  </div>
+  <div style="background: #f8f9fa; border-left: 5px solid #1b9e77; padding: 12px 16px; border-radius: 6px;">
+    <div style="font-size: 0.85rem; color: #555;">Custo Médio Manutenção (12m)</div>
+    <div style="font-size: 1.75rem; font-weight: 700;">R$ ${custo_manut_medio}</div>
+  </div>
+</div>
+`
+```
+
+### Row {height=430px}
+
+```{ojs}
+//| width: 45%
+taxa_por_tipo = d3.rollups(
+  dados_filtrados,
+  v => ({
+    taxa: d3.mean(v, d => d.falhou_em_30_dias) * 100,
+    falhas: d3.sum(v, d => d.falhou_em_30_dias),
+    total: v.length
+  }),
+  d => d.tipo_equipamento
+).map(([tipo, m]) => ({ tipo, ...m }))
+
+Plot.plot({
+  title: "P1: Taxa de Falha em 30 Dias por Tipo de Equipamento",
+  marginLeft: 85,
+  marginRight: 45,
+  x: { label: "Taxa de Falha [%]", grid: true, nice: true },
+  y: { label: null },
+  marks: [
+    Plot.barX(taxa_por_tipo, {
+      x: "taxa",
+      y: "tipo",
+      fill: "#2b5c8f",
+      sort: { y: "-x" },
+      tip: true
+    }),
+    Plot.text(taxa_por_tipo, {
+      x: "taxa",
+      y: "tipo",
+      text: d => d.taxa.toFixed(2) + "%",
+      dx: 24,
+      fill: "#222",
+      fontWeight: "bold"
+    }),
+    Plot.ruleX([0])
+  ]
+})
+```
+
+```{ojs}
+//| width: 55%
+Plot.plot({
+  title: "P1: Distribuição da Vibração Média por Tipo e Status de Falha",
+  fx: { label: null },
+  x: { label: "Tipo de Equipamento" },
+  y: { label: "Vibração Média [mm/s]", grid: true },
+  color: coresStatus,
+  marks: [
+    Plot.boxY(dados_filtrados, {
+      x: "tipo_equipamento",
+      y: "vibracao_media_mm_s",
+      fill: "status_falha",
+      fx: "status_falha"
+    })
+  ]
+})
+```
+
+### Row {height=430px}
+
+```{ojs}
+//| width: 33%
+equipamentos_agg = d3.rollups(
+  dados_filtrados,
+  v => ({
+    idade: d3.mean(v, d => d.idade_equipamento_anos),
+    degradacao: d3.mean(v, d => d.indice_degradacao),
+    criticidade: v[0].criticidade,
+    tipo: v[0].tipo_equipamento,
+    setor: v[0].setor_planta
+  }),
+  d => d.codigo_equipamento
+).map(([codigo, m]) => ({ codigo, ...m }))
+
+Plot.plot({
+  title: "P2: Idade vs. Degradação (1.000 Equipamentos)",
+  x: { label: "Idade Média [anos]", grid: true },
+  y: { label: "Índice de Degradação [0–1]", grid: true },
+  color: coresCriticidade,
+  marks: [
+    Plot.dot(equipamentos_agg, {
+      x: "idade",
+      y: "degradacao",
+      fill: "criticidade",
+      fillOpacity: 0.7,
+      r: 3,
+      tip: true
+    })
+  ]
+})
+```
+
+```{ojs}
+//| width: 33%
+Plot.plot({
+  title: "P2: Taxa de Falha (%) por Temperatura e Degradação",
+  x: { label: "Temperatura Média [°C]" },
+  y: { label: "Índice de Degradação [0–1]" },
+  color: {
+    scheme: "YlOrRd",
+    legend: true,
+    label: "Taxa de Falha (%)",
+    transform: v => v * 100
+  },
+  marks: [
+    Plot.rect(dados_filtrados, Plot.bin({ fill: "mean" }, {
+      x: "temperatura_media_c",
+      y: "indice_degradacao",
+      fill: "falhou_em_30_dias",
+      thresholds: 14,
+      tip: true
+    }))
+  ]
+})
+```
+
+```{ojs}
+//| width: 34%
+serie_mensal = d3.rollups(
+  dados_filtrados,
+  v => ({
+    taxa: d3.mean(v, d => d.falhou_em_30_dias) * 100,
+    inspecoes: v.length
+  }),
+  d => d.setor_planta,
+  d => d.ano_mes
+).flatMap(([setor, meses]) =>
+  meses.map(([ano_mes, m]) => ({
+    setor,
+    data: new Date(ano_mes + "-01T00:00:00"),
+    ano_mes,
+    ...m
+  }))
+).sort((a, b) => d3.ascending(a.data, b.data))
+
+marco_preditiva = mes_limite >= "2024-07" ? [new Date("2024-07-01T00:00:00")] : []
+
+Plot.plot({
+  title: "P3: Evolução Mensal da Taxa de Falha por Setor",
+  x: { label: "Mês da Inspeção", type: "utc", grid: true },
+  y: { label: "Taxa de Falha [%]", grid: true },
+  color: coresSetor,
+  marks: [
+    Plot.ruleX(marco_preditiva, {
+      stroke: "#d95f02",
+      strokeDasharray: "4,4",
+      strokeWidth: 2
+    }),
+    Plot.text(marco_preditiva.map(d => ({ data: d, y: 8.5, label: "Início Preditiva (Moagem)" })), {
+      x: "data",
+      y: "y",
+      text: "label",
+      dx: 6,
+      textAnchor: "start",
+      fill: "#d95f02",
+      fontSize: 10,
+      fontWeight: "bold"
+    }),
+    Plot.lineY(serie_mensal, {
+      x: "data",
+      y: "taxa",
+      stroke: "setor",
+      strokeWidth: 2,
+      tip: true
+    })
+  ]
+})
+```
+
+### Row {height=340px}
+
+```{ojs}
+tabela_agregada = d3.rollups(
+  dados_filtrados,
+  v => ({
+    "Inspeções": v.length,
+    "Falhas (30d)": d3.sum(v, d => d.falhou_em_30_dias),
+    "Taxa Falha (%)": Number((d3.mean(v, d => d.falhou_em_30_dias) * 100).toFixed(2)),
+    "Vibração Média [mm/s]": Number(d3.mean(v, d => d.vibracao_media_mm_s).toFixed(2)),
+    "Degradação Média [0–1]": Number(d3.mean(v, d => d.indice_degradacao).toFixed(3)),
+    "Custo Manut. 12m [R$]": Number(d3.mean(v, d => d.custo_manutencao_12m).toFixed(2)),
+    "Custo Parada [R$/h]": Number(d3.mean(v, d => d.custo_parada_hora).toFixed(2))
+  }),
+  d => d.tipo_equipamento
+).map(([Categoria, metricas]) => ({ "Tipo de Equipamento": Categoria, ...metricas }))
+
+Inputs.table(tabela_agregada)
+```
